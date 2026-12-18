@@ -25,7 +25,7 @@ import { appendFileSync } from 'node:fs';
 import { Consulta } from './huecos.mjs';
 
 const AQUI = dirname(fileURLToPath(import.meta.url));
-const DURACION = 345 * 60_000, CADA = 200, LISTA = 3000;   // entre mirada y mirada: 0,2 s (más lo que tarda cada una, ~0,3 s): unas 2 por segundo; lo pedido en la app se lee cada 3 s
+const DURACION = 345 * 60_000, CADA = 200, LISTA = 60_000, TRAS_ERROR = 60_000;   // entre mirada y mirada: 0,2 s (más lo que tarda cada una, ~0,3 s): unas 2 por segundo; lo pedido en la app se lee cada 60 s (antes 3 s: agotaba el plan gratis de Supabase)
 const log = (...m) => console.log(new Date().toLocaleTimeString('es-ES', { timeZone: 'Europe/Madrid' }), '·', ...m);
 const resumen = (t) => { if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, t + '\n'); };
 const espera = ms => new Promise(r => setTimeout(r, ms));
@@ -298,7 +298,7 @@ async function relevo() {
 // De 23:25 a 23:50, si a las 00:00 se abre un día con algo programado: lanzar ya el robot de las 00:00
 // (se prepara y espera dentro). Una vez por noche; si GitHub lo lanza también, el segundo ve que ya
 // no queda nada y acaba.
-let lanzadoPara = null;
+let lanzadoPara = null, sinRelevo = false;
 async function lanzarRobot(ahora) {
   if (ahora.hora < '23:25' || ahora.hora >= '23:50') return;
   const dia = masDias(ahora.fecha, 3);
@@ -323,7 +323,12 @@ try {
     if (pausado) { log('Sigo tras la pausa'); pausado = false; leidaAt = 0; }
     if (Date.now() - leidaAt > LISTA) {
       try { lista = await rpc('piscina_robot_vigilar', {}) || []; leidaAt = Date.now(); }
-      catch (e) { log('No pude leer la app:', e.message); await espera(CADA); continue; }
+      catch (e) {
+        log('No pude leer la app:', e.message);
+        // 402 = Supabase ha restringido el proyecto (cupo del plan gratis): parar del todo, sin relevo
+        if (/: 402 /.test(e.message)) { sinRelevo = true; break; }
+        await espera(TRAS_ERROR); continue;
+      }
       for (const v of lista.filter(v => v.estado === 'reservada' && v.hora === v.quiere_hora)) await apuntar(v.id, v.hora, null, null);
       await anularPedidas();
     }
@@ -352,5 +357,6 @@ try {
   }
 } finally {
   await armado?.cerrar();
-  await relevo();
+  if (sinRelevo) log('Supabase responde 402 (proyecto restringido): paro sin lanzar relevo');
+  else await relevo();
 }
